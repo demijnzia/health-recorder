@@ -20,7 +20,7 @@ drop policy if exists "allow all with anon key" on entries;
 
 do $$
 declare
-  owner_email text := 'you@example.com';   -- <-- change this
+  owner_email text := 'ikjeoux@gmail.com';
   owner_id uuid;
 begin
   select id into owner_id from auth.users where lower(email) = lower(owner_email);
