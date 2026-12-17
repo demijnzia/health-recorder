@@ -1,87 +1,67 @@
 # Nightly Ledger
 
-A standalone version of your health-tracking dashboard, backed by Supabase instead of Claude's built-in artifact storage.
+A private nightly health log with streaks, XP, badges and an evening reminder.
+React + Vite, Supabase for storage and login, Vercel for hosting and the daily reminder.
 
-## 1. Create the database table
+## How the game works
 
-In your Supabase project, go to **SQL Editor** and run:
+- **Complete day:** all 14 items are answered. Notes are optional. "No", "Rest day" and 0 are answers; blanks aren't. You can save part-way and finish later.
+- **Streak:** complete days in a row. Days you finish later count too. Entries from before this rule keep counting.
+- **Moon:** happy when you're done, worried from 9 PM, sad after a lost streak, frozen after a freeze.
+- **Freeze:** one missed day per week (Monday to Sunday) is covered automatically. It keeps the streak but doesn't add to it.
+- **XP:** 10 for a complete day, 2 per field answered, 5 per target hit. Logging your weight earns XP, but the number never does.
+- Everything is worked out from your saved entries (`src/game.js`), so past entries count from the first day.
 
-```sql
-create table entries (
-  date text primary key,
-  data jsonb not null,
-  updated_at timestamptz default now()
-);
+## Setup
 
-alter table entries enable row level security;
+### 1. Create your login
 
--- This app has no login system — it's a single-user personal tracker.
--- This policy lets anyone with your anon key read/write this table.
-create policy "allow all with anon key"
-  on entries
-  for all
-  using (true)
-  with check (true);
-```
+In Supabase, go to **Authentication > Users > Add user**, and enter your email and a strong password.
+Then turn off new sign-ups in the Authentication settings.
 
-> ⚠️ **Security note:** the anon key is meant to be public (it ships in your
-> browser bundle either way), but this policy means *anyone* who has your
-> anon key and knows your table name could read or write your entries.
-> That's fine for a private personal project with an unlisted URL, but don't
-> put anything sensitive in here, and don't publish the anon key + Supabase
-> URL somewhere public. If you want real protection later, add Supabase Auth
-> and scope the policy to `auth.uid()`.
+### 2. Lock the database
 
-## 2. Run it locally
+Open `supabase/setup.sql`, change the email near the middle to yours, and run it in the **SQL Editor**.
+Only your account can then read or write entries. It deletes nothing. The last result should list
+one "owner only" policy per table. If it lists any other policy, remove it.
+
+### 3. Create the reminder keys
+
+On a computer:
 
 ```bash
+npx web-push generate-vapid-keys   # the public and private keys
+openssl rand -hex 32               # the cron secret
+```
+
+### 4. Add the environment variables in Vercel
+
+| Name | Value |
+| --- | --- |
+| `VITE_SUPABASE_URL` | your project URL (already set) |
+| `VITE_SUPABASE_ANON_KEY` | your publishable key (already set) |
+| `VITE_VAPID_PUBLIC_KEY` | the public key from step 3 |
+| `VAPID_PRIVATE_KEY` | the private key from step 3 (secret) |
+| `VAPID_SUBJECT` | `mailto:` followed by your email |
+| `SUPABASE_SECRET_KEY` | Supabase > API keys > secret key (secret) |
+| `CRON_SECRET` | the random value from step 3 (secret) |
+
+Never put the ones marked secret in the repo, or in a name starting with `VITE_`: those are sent to the browser.
+Redeploy after adding them.
+
+### 5. Turn on reminders on your phone
+
+Add the site to your Home Screen (**iPhone:** Share > Add to Home Screen; **Android Chrome:** menu > Add to Home screen).
+Open it from there, sign in, and tap **Journey > Turn on reminders**. iPhone needs iOS 16.4 or later.
+
+The check runs at 13:00 UTC, which is 9 PM in Taipei. On Vercel's free plan it can arrive any time in that hour.
+To change it, edit `schedule` in `vercel.json` (UTC), and the wording in `src/Journey.jsx`.
+
+## Development
+
+```bash
+cp .env.example .env   # fill in your values
 npm install
 npm run dev
+npm test
 ```
-
-Your Supabase URL and anon key are already filled in in `.env` (this file is
-git-ignored, so it won't be pushed to GitHub — see step 4).
-
-## 3. Push to GitHub
-
-```bash
-git init
-git add .
-git commit -m "Initial commit"
-gh repo create nightly-ledger --private --source=. --push
-```
-
-(Or create a repo on github.com and follow its "push an existing repo"
-instructions.) Since `.env` is git-ignored, your Supabase keys won't be
-committed — you'll add them separately in Vercel.
-
-## 4. Deploy to Vercel
-
-1. Go to [vercel.com](https://vercel.com), sign in, click **Add New → Project**.
-2. Import your `nightly-ledger` GitHub repo.
-3. Vercel auto-detects Vite — leave the build settings as default.
-4. Under **Environment Variables**, add:
-   - `VITE_SUPABASE_URL` = `https://jhusmsxcskknvuxwshpj.supabase.co`
-   - `VITE_SUPABASE_ANON_KEY` = `sb_publishable_J9loYgIHjNZ3QYkAGyQzQQ_dIeqvLm8`
-5. Click **Deploy**. You'll get a permanent URL like `nightly-ledger.vercel.app`.
-
-## 5. Add it to your phone's home screen
-
-Open the deployed URL in your phone's browser, then:
-- **iOS Safari**: Share → Add to Home Screen
-- **Android Chrome**: ⋮ menu → Add to Home screen
-
-This gives you a real app icon that opens straight to the dashboard — no
-more digging through Claude chat history.
-
-## Notes on what changed from the Claude artifact version
-
-- All `window.storage` calls were replaced with Supabase (`entries` table,
-  one row per date, the row's `data` column holding the same JSON shape
-  Claude's version used).
-- The weight-unit (kg/lbs) preference now lives in the browser's
-  `localStorage` instead of a second storage key, since this is a real
-  standalone web app and `localStorage` works normally here (it's only
-  disallowed inside Claude artifacts).
-- Everything else — the form, targets, heatmap, sparklines, streaks, journal
-  — is unchanged.

@@ -8,25 +8,12 @@ import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
 } from "recharts";
 import { supabase } from "./supabaseClient";
-
-/* ---------- design tokens ---------- */
-const T = {
-  bg: "#12172B",
-  surface: "#1C2340",
-  surfaceAlt: "#232B4D",
-  text: "#ECE7DA",
-  muted: "#8B90AC",
-  amber: "#E8A649",
-  sage: "#8FAE96",
-  rose: "#C97B84",
-  border: "rgba(236,231,218,0.09)",
-};
-
-const FONTS = `
-@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
-`;
-
-function pad(n) { return String(n).padStart(2, "0"); }
+import { T } from "./theme";
+import { dateKey, TARGETS, FIELD_KEYS, summarize, diffSummary,
+  RULE, REQUIRED_KEYS, unanswered, answeredCount, moodFor, addDays,
+} from "./game";
+import { Journey, Celebration, MissedScreen } from "./Journey";
+import Mascot from "./Mascot";
 
 // Parses flexible sleep-duration input: "6h2m", "6h", "45m", "6:02", or plain "6.5"
 function parseSleepDuration(input) {
@@ -54,7 +41,6 @@ function decimalToHM(dec) {
   const min = Math.round((total - h) * 60);
   return min > 0 ? `${h}h${min}m` : `${h}h`;
 }
-function dateKey(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
 function prettyDate(key) {
   const d = new Date(key + "T00:00:00");
   return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
@@ -68,33 +54,6 @@ function lastNDates(n) {
     out.push(dateKey(d));
   }
   return out;
-}
-
-const TARGETS = {
-  bedtime: {
-    label: "by 12am",
-    check: (v) => {
-      if (!v) return false;
-      const h = parseInt(v.split(":")[0], 10);
-      return h >= 12 && h <= 23; // any PM hour counts as "before midnight"
-    },
-  },
-  sleepHours: { label: "≥ 7.5h", check: (v) => Number(v) >= 7.5 },
-  waterMl: { label: "≥ 2000ml", check: (v) => Number(v) >= 2000 },
-  steps: { label: "≥ 10k", check: (v) => Number(v) >= 10000 },
-  stairs: { label: "≥ 30", check: (v) => Number(v) >= 30 },
-  weight: { label: "≤ 58", check: (v) => Number(v) <= 58 },
-};
-
-const FIELD_KEYS = [
-  "bedtime", "sleepHours", "waterMl", "steps", "stairs", "proteinG",
-  "readingHours", "weight", "mood", "showered", "toothbrush", "veggies", "exercise", "poopCount", "notes",
-];
-
-function isFilled(v) {
-  if (typeof v === "boolean") return v === true;
-  if (Array.isArray(v)) return v.length > 0;
-  return v !== "" && v !== undefined && v !== null;
 }
 
 // Builds a GitHub-style grid of weeks (Sun -> Sat columns of 7 rows),
@@ -112,7 +71,7 @@ function buildHeatmapWeeks(entries, weeksBack = 14) {
     const key = dateKey(cursor);
     const entry = entries[key];
     const future = cursor > end;
-    const score = future ? null : (entry ? FIELD_KEYS.filter((k) => isFilled(entry[k])).length : 0);
+    const score = future ? null : (entry ? answeredCount(entry) : 0);
     days.push({ key, score, future, dow: cursor.getDay() });
     cursor.setDate(cursor.getDate() + 1);
   }
@@ -123,15 +82,22 @@ function buildHeatmapWeeks(entries, weeksBack = 14) {
 
 const EMPTY_FORM = {
   bedtime: "", sleepHours: "", sleepRaw: "", waterMl: "", steps: "", stairs: "",
-  proteinG: "", readingHours: "", weight: "", mood: 3, poopCount: "", notes: "",
-  showered: false, toothbrush: false, veggies: false, exercise: [],
+  proteinG: "", readingHours: "", weight: "", mood: null, poopCount: "", notes: "",
+  showered: null, toothbrush: null, veggies: null, exercise: [],
 };
 
 const EXERCISE_OPTIONS = [
   { key: "jogging", label: "Jogging" },
   { key: "biking", label: "Biking" },
   { key: "swimming", label: "Swimming" },
+  { key: "rest", label: "Rest day" },
 ];
+
+const FIELD_NAMES = {
+  bedtime: "bedtime", sleepHours: "hours slept", waterMl: "water", steps: "steps", stairs: "stairs", proteinG: "protein",
+  readingHours: "reading", weight: "weight", mood: "mood", showered: "shower", toothbrush: "teeth", veggies: "veggies",
+  exercise: "exercise", poopCount: "poop count", notes: "notes",
+};
 
 function hydrateForm(entry) {
   if (!entry) return EMPTY_FORM;
@@ -179,29 +145,37 @@ function Field({ label, icon, unit, value, onChange, type = "number", placeholde
   );
 }
 
+// Yes / No, so that "no" is an answer and not just an untouched switch
 function Toggle({ label, icon, checked, onChange }) {
+  const answered = typeof checked === "boolean";
   return (
-    <button
-      onClick={() => onChange(!checked)}
-      style={{
-        display: "flex", alignItems: "center", gap: 10, flex: 1, minWidth: 140,
-        padding: "12px 14px", borderRadius: 10, cursor: "pointer",
-        border: `1px solid ${checked ? T.sage : T.border}`,
-        background: checked ? "rgba(143,174,150,0.12)" : T.surfaceAlt,
-        color: checked ? T.sage : T.muted, transition: "all 0.15s ease",
-        fontFamily: "Inter, sans-serif", fontSize: 14, fontWeight: 500,
-      }}
-    >
+    <div role="group" aria-label={label} style={{
+      display: "flex", alignItems: "center", gap: 10, flex: "1 1 100%", padding: "8px 8px 8px 14px", borderRadius: 10,
+      border: `1px solid ${checked ? T.sage : T.border}`, background: T.surfaceAlt,
+      color: answered ? T.text : T.muted, fontSize: 14, fontWeight: 500,
+    }}>
       {icon}
-      <span style={{ flex: 1, textAlign: "left" }}>{label}</span>
-      <CheckCircle2 size={18} style={{ opacity: checked ? 1 : 0.25 }} />
-    </button>
+      <span style={{ flex: 1 }}>{label}</span>
+      {[[true, "Yes"], [false, "No"]].map(([value, text]) => {
+        const active = checked === value;
+        return (
+          <button key={text} aria-pressed={active} onClick={() => onChange(active ? null : value)} style={{
+            minWidth: 54, minHeight: 40, borderRadius: 8, cursor: "pointer", fontFamily: "Inter, sans-serif", fontSize: 14, fontWeight: 600,
+            border: `1px solid ${active ? (value ? T.sage : T.muted) : T.border}`,
+            background: active ? (value ? "rgba(143,174,150,0.2)" : "rgba(139,144,172,0.2)") : "transparent",
+            color: active ? (value ? T.sage : T.text) : T.muted,
+          }}>{text}</button>
+        );
+      })}
+    </div>
   );
 }
 
 function MultiToggleGroup({ label, icon, options, selected, onChange }) {
   const toggleOption = (key) => {
-    const next = selected.includes(key) ? selected.filter((k) => k !== key) : [...selected, key];
+    // "Rest day" and the activities rule each other out
+    const next = selected.includes(key) ? selected.filter((k) => k !== key)
+      : key === "rest" ? ["rest"] : [...selected.filter((k) => k !== "rest"), key];
     onChange(next);
   };
   return (
@@ -250,27 +224,10 @@ function SectionLabel({ children }) {
 }
 
 /* ---------- moon streak signature ---------- */
-function MoonStreak({ streak }) {
-  const frac = Math.min(streak / 14, 1);
-  const r = 20;
+function MoonStreak({ streak, mood }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-      <svg width="44" height="44" viewBox="0 0 44 44">
-        <circle cx="22" cy="22" r={r} fill={T.surfaceAlt} stroke={T.border} />
-        <defs>
-          <clipPath id="moonClip">
-            <rect x={22 - r} y={22 - r * frac * 2 + (22 - r)} width={r * 2} height={r * 2} />
-          </clipPath>
-        </defs>
-        <circle
-          cx="22" cy="22" r={r} fill={T.amber}
-          clipPath="url(#moonClip)"
-          style={{
-            transition: "clip-path 0.6s ease",
-            clipPath: `polygon(0% ${100 - frac * 100}%, 100% ${100 - frac * 100}%, 100% 100%, 0% 100%)`,
-          }}
-        />
-      </svg>
+      <Mascot mood={mood} size={50} />
       <div>
         <div style={{ fontFamily: "Fraunces, serif", fontSize: 20, color: T.text, lineHeight: 1 }}>{streak}</div>
         <div style={{ fontSize: 10, color: T.muted, textTransform: "uppercase", letterSpacing: "0.08em", fontFamily: "Inter, sans-serif" }}>day streak</div>
@@ -338,7 +295,7 @@ function WeeklyDots({ title, icon, data, color }) {
 function heatColor(score) {
   if (score === null) return "transparent";
   if (score === 0) return T.surfaceAlt;
-  const t = Math.min(score / 12, 1); // 0..1
+  const t = Math.min(score / 15, 1); // 0..1
   // interpolate surfaceAlt(35,43,77) -> amber(232,166,73)
   const from = [35, 43, 77];
   const to = [232, 166, 73];
@@ -381,7 +338,7 @@ function Heatmap({ entries }) {
               {week.map((d, di) => (
                 <div
                   key={di}
-                  title={d.future ? "" : `${prettyDate(d.key)}: ${d.score}/12 logged`}
+                  title={d.future ? "" : `${prettyDate(d.key)}: ${d.score}/15 filled in`}
                   style={{
                     width: 12, height: 12, borderRadius: 3,
                     background: heatColor(d.score),
@@ -395,7 +352,7 @@ function Heatmap({ entries }) {
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 10, justifyContent: "flex-end" }}>
         <span style={{ fontSize: 10, color: T.muted }}>Less</span>
-        {[0, 3, 6, 9, 12].map((s) => (
+        {[0, 4, 8, 12, 15].map((s) => (
           <div key={s} style={{ width: 10, height: 10, borderRadius: 2, background: heatColor(s), border: `1px solid ${T.border}` }} />
         ))}
         <span style={{ fontSize: 10, color: T.muted }}>More</span>
@@ -413,13 +370,33 @@ export default function HealthDashboard() {
   const [saved, setSaved] = useState(false);
   const [unit, setUnit] = useState("kg");
   const [error, setError] = useState(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [celebration, setCelebration] = useState(null);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 30000);
+    return () => clearInterval(t);
+  }, []);
 
-  const today = useMemo(() => new Date(), []);
-  const todayKey = dateKey(today);
+  const [todayKey, setTodayKey] = useState(() => dateKey(new Date()));
+  const today = useMemo(() => new Date(todayKey + "T00:00:00"), [todayKey]);
   const [selectedDate, setSelectedDate] = useState(() => new Date());
   const selectedKey = dateKey(selectedDate);
   const isToday = selectedKey === todayKey;
   const [form, setForm] = useState(EMPTY_FORM);
+
+  // an installed app can stay open overnight, so move on to the new day when it's reopened
+  useEffect(() => {
+    const refresh = () => {
+      const key = dateKey(new Date());
+      setNow(new Date());
+      if (document.visibilityState !== "visible" || key === todayKey) return;
+      setSelectedDate((d) => (dateKey(d) === todayKey ? new Date() : d));
+      setTodayKey(key);
+    };
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, [todayKey]);
 
   // load from Supabase
   useEffect(() => {
@@ -435,6 +412,7 @@ export default function HealthDashboard() {
         if (map[todayKey]) setForm(hydrateForm(map[todayKey]));
       } catch (e) {
         console.error("Failed to load entries:", e);
+        setLoadFailed(true); // don't show an empty form: saving it could overwrite a real entry
       }
       const storedUnit = localStorage.getItem("weightUnit");
       if (storedUnit) setUnit(storedUnit);
@@ -455,10 +433,18 @@ export default function HealthDashboard() {
     setSaving(true);
     setError(null);
     const entry = { ...form, logged: true, savedAt: new Date().toISOString() };
+    const previous = entries[selectedKey];
+    if (!previous?.logged || previous.rule) { // days saved under the old rule keep counting when edited
+      entry.rule = RULE;
+      entry.complete = unanswered(form).length === 0;
+    }
     try {
       const { error } = await supabase.from("entries").upsert({ date: selectedKey, data: entry });
       if (error) throw error;
-      setEntries((prev) => ({ ...prev, [selectedKey]: entry }));
+      const next = { ...entries, [selectedKey]: entry };
+      const result = diffSummary(summarize(entries, todayKey), summarize(next, todayKey));
+      setEntries(next);
+      if (result.streakGrew || result.levelUp || result.newBadges.length) setCelebration(result);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (e) {
@@ -467,7 +453,7 @@ export default function HealthDashboard() {
     } finally {
       setSaving(false);
     }
-  }, [form, selectedKey]);
+  }, [form, selectedKey, entries, todayKey]);
 
   const toggleUnit = () => {
     const next = unit === "lbs" ? "kg" : "lbs";
@@ -475,17 +461,32 @@ export default function HealthDashboard() {
     localStorage.setItem("weightUnit", next);
   };
 
-  // streak: consecutive logged days ending today or yesterday
-  const streak = useMemo(() => {
-    let count = 0;
-    let cursor = new Date(today);
-    if (!entries[todayKey]?.logged) cursor.setDate(cursor.getDate() - 1);
-    while (entries[dateKey(cursor)]?.logged) {
-      count++;
-      cursor.setDate(cursor.getDate() - 1);
+  const game = useMemo(() => summarize(entries, todayKey), [entries, todayKey]);
+  const mood = moodFor(game.streak, todayKey, now.getHours());
+  const minutesLeft = 24 * 60 - now.getHours() * 60 - now.getMinutes();
+  const missing = unanswered(form);
+  const missingToday = unanswered(isToday ? form : entries[todayKey] || {}).length;
+
+  // once per missed day, when the app is opened
+  const [missed, setMissed] = useState(null);
+  useEffect(() => {
+    if (!loaded) return;
+    const { streak } = game;
+    const yesterday = addDays(todayKey, -1);
+    const event = streak.current === 0 && streak.lost ? { kind: "lost", id: `lost-${streak.lost.on}` }
+      : streak.frozen.has(yesterday) ? { kind: "frozen", id: `frozen-${yesterday}` } : null;
+    if (event && !streak.loggedToday && localStorage.getItem("missedSeen") !== event.id) {
+      localStorage.setItem("missedSeen", event.id);
+      setMissed(event.kind);
     }
-    return count;
-  }, [entries, todayKey, today]);
+  }, [loaded, todayKey]);
+  const closeMissed = useCallback(() => setMissed(null), []);
+
+  useEffect(() => {
+    if (game.streak.loggedToday) navigator.clearAppBadge?.().catch(() => {});
+  }, [game.streak.loggedToday]);
+
+  const closeCelebration = useCallback(() => setCelebration(null), []);
 
   const targetSummary = useMemo(() => {
     const keys = Object.keys(TARGETS);
@@ -499,14 +500,14 @@ export default function HealthDashboard() {
   }, [form]);
 
   // trend data, last 14 days
-  const trendDays = useMemo(() => lastNDates(14), []);
+  const trendDays = useMemo(() => lastNDates(14), [todayKey]);
   const numericSeries = (key) => trendDays.map((k) => ({
     k, v: entries[k] && entries[k][key] !== "" && entries[k][key] !== undefined
       ? Number(entries[k][key]) : null,
   }));
-  const week7 = useMemo(() => lastNDates(7), []);
+  const week7 = useMemo(() => lastNDates(7), [todayKey]);
   const boolSeries = (key) => week7.map((k) => ({ k, v: !!(entries[k] && entries[k][key]) }));
-  const exerciseSeries = week7.map((k) => ({ k, v: !!(entries[k] && Array.isArray(entries[k].exercise) && entries[k].exercise.length > 0) }));
+  const exerciseSeries = week7.map((k) => ({ k, v: !!(entries[k] && Array.isArray(entries[k].exercise) && entries[k].exercise.some((x) => x !== "rest")) }));
 
   if (!loaded) {
     return (
@@ -516,12 +517,22 @@ export default function HealthDashboard() {
     );
   }
 
+  if (loadFailed) {
+    return (
+      <div style={{ minHeight: "100vh", background: T.bg, display: "flex", flexDirection: "column", gap: 16, alignItems: "center", justifyContent: "center", color: T.text, fontFamily: "Inter, sans-serif", padding: 24, textAlign: "center" }}>
+        Couldn't load your entries. Check your connection.
+        <button onClick={() => window.location.reload()} style={{ padding: "12px 24px", borderRadius: 12, border: "none", background: T.amber, color: "#1A1300", fontWeight: 600, fontSize: 15, cursor: "pointer" }}>Try again</button>
+      </div>
+    );
+  }
+
   const moodLabels = ["Rough", "Low", "Okay", "Good", "Great"];
   const moodIcons = [Angry, Frown, Meh, Smile, Laugh];
 
   return (
     <div style={{ minHeight: "100vh", background: T.bg, color: T.text, fontFamily: "Inter, sans-serif" }}>
-      <style>{FONTS}</style>
+      {missed && <MissedScreen kind={missed} streak={game.streak} week={game.week} onClose={closeMissed} />}
+      {celebration && <Celebration result={celebration} week={game.week} onClose={closeCelebration} />}
       <div style={{ maxWidth: 640, margin: "0 auto", padding: "28px 18px 60px" }}>
         {/* header */}
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 4 }}>
@@ -534,12 +545,12 @@ export default function HealthDashboard() {
               {today.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}
             </div>
           </div>
-          <MoonStreak streak={streak} />
+          <MoonStreak streak={game.streak.current} mood={mood} />
         </div>
 
         {/* tabs */}
         <div style={{ display: "flex", gap: 4, marginTop: 24, marginBottom: 8, background: T.surface, borderRadius: 12, padding: 4, border: `1px solid ${T.border}` }}>
-          {["today", "trends"].map((t) => (
+          {["today", "journey", "trends"].map((t) => (
             <button key={t} onClick={() => setTab(t)} style={{
               flex: 1, padding: "9px 0", borderRadius: 9, border: "none", cursor: "pointer",
               background: tab === t ? T.surfaceAlt : "transparent",
@@ -547,7 +558,7 @@ export default function HealthDashboard() {
               fontFamily: "Inter, sans-serif", fontWeight: 500, fontSize: 14,
               textTransform: "capitalize", transition: "all 0.15s",
             }}>
-              {t === "today" ? "Tonight" : "Trends"}
+              {{ today: "Tonight", journey: "Journey", trends: "Trends" }[t]}
             </button>
           ))}
         </div>
@@ -678,7 +689,7 @@ export default function HealthDashboard() {
                     );
                   })}
                 </div>
-                <div style={{ fontSize: 11, color: T.muted, marginTop: 4, textAlign: "center" }}>{moodLabels[form.mood - 1]}</div>
+                <div style={{ fontSize: 11, color: T.muted, marginTop: 4, textAlign: "center" }}>{form.mood ? moodLabels[form.mood - 1] : "Pick one"}</div>
               </label>
             </div>
 
@@ -725,7 +736,7 @@ export default function HealthDashboard() {
             <SectionLabel>Notes</SectionLabel>
             <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: T.muted, letterSpacing: "0.04em", textTransform: "uppercase", fontFamily: "Inter, sans-serif" }}>
-                <StickyNote size={13} />Thoughts about today
+                <StickyNote size={13} />Thoughts about today (optional)
               </span>
               <textarea
                 value={form.notes}
@@ -754,6 +765,12 @@ export default function HealthDashboard() {
               </span>
             </div>
 
+            <div style={{ marginTop: 12, fontSize: 13, lineHeight: 1.5, color: missing.length ? T.muted : T.sage }}>
+              {missing.length
+                ? <>{REQUIRED_KEYS.length - missing.length} of {REQUIRED_KEYS.length} filled in. Still to do: {missing.map((k) => FIELD_NAMES[k]).join(", ")}.</>
+                : "Everything needed is filled in. Save to complete the day."}
+            </div>
+
             <button
               onClick={save}
               disabled={saving}
@@ -765,15 +782,19 @@ export default function HealthDashboard() {
                 transition: "background 0.2s", opacity: saving ? 0.7 : 1,
               }}
             >
-              {saved ? "Saved ✓" : saving ? "Saving…" : isToday ? "Save tonight's entry" : `Save entry for ${prettyDate(selectedKey)}`}
+              {saved ? "Saved ✓" : saving ? "Saving…" : isToday ? (missing.length ? "Save progress" : "Complete tonight") : `Save entry for ${prettyDate(selectedKey)}`}
             </button>
             {error && <div style={{ color: T.rose, fontSize: 13, marginTop: 8, textAlign: "center" }}>{error}</div>}
             {entries[selectedKey]?.logged && !saved && (
               <div style={{ color: T.muted, fontSize: 12, marginTop: 10, textAlign: "center" }}>
-                Already logged for this date — saving again will update it.
+                Already saved for this date. Saving again will update it.
               </div>
             )}
           </div>
+        )}
+
+        {tab === "journey" && (
+          <Journey game={game} mood={mood} remaining={missingToday} minutesLeft={minutesLeft} onLog={() => { setSelectedDate(new Date()); setTab("today"); }} />
         )}
 
         {tab === "trends" && (
@@ -819,6 +840,10 @@ export default function HealthDashboard() {
             </div>
           </div>
         )}
+
+        <button onClick={() => supabase.auth.signOut()} style={{ display: "block", margin: "28px auto 0", padding: "10px 16px", background: "none", border: "none", color: T.muted, fontSize: 13, textDecoration: "underline", cursor: "pointer" }}>
+          Sign out
+        </button>
       </div>
     </div>
   );
